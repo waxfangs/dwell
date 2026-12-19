@@ -27,7 +27,9 @@ static const char *ROW_HELP[R_COUNT] = {
 };
 
 static WavInfo files[MAX_FILES];
-static int nfiles, fsel, ftop;
+static int nfiles, fsel, ftop;           /* fsel/ftop count rows of the list: row 0 is LIVE, then the files */
+#define LIVE_PATH "LIVE"
+static int in_ok = -1;                   /* is the input open (from main), -1: not told */
 static int screen = SC_FILES;
 static int row;
 static DwParams P = { 15, 12, 20, 0, -6, 0, 0, 1 };
@@ -43,7 +45,8 @@ static double held_t[B_COUNT], rep_next[B_COUNT];
 static int swallow[B_COUNT];
 static double menu_t;
 static int want_quit;
-static int pending_load = -1;
+static int pending_load = -1;           /* a file to open, or PENDING_LIVE */
+#define PENDING_LIVE 100000
 static double load_after;
 static const char *toast_txt;
 static char toast_buf[96];
@@ -94,8 +97,9 @@ static void scan(void)
     nfiles = wav_scan("sounds", "SOUNDS", files, nfiles, MAX_FILES);
     nfiles = wav_scan("../FERRIC/mixdowns", "FERRIC", files, nfiles, MAX_FILES);
     nfiles = wav_scan("stretched", "STRETCHED", files, nfiles, MAX_FILES);
-    for (int i = 0; i < nfiles; i++) if (!strcmp(files[i].path, cur_path)) { fsel = i; break; }
-    if (fsel >= nfiles) fsel = 0;
+    if (!strcmp(cur_path, LIVE_PATH)) fsel = 0;
+    for (int i = 0; i < nfiles; i++) if (!strcmp(files[i].path, cur_path)) { fsel = i + 1; break; }
+    if (fsel > nfiles) fsel = 0;
     nlog("found %d sounds", nfiles);
 }
 
@@ -109,6 +113,9 @@ void ui_init(unsigned seed)
 
 int ui_screen(void) { return screen; }
 int ui_file_count(void) { return nfiles; }
+void ui_input(int ok) { in_ok = ok; }
+
+static int is_live(void) { DwView v; dw_view(&v); return v.live; }
 
 /* ---------- doing things ---------- */
 static void push(void) { dw_set(&P); }
@@ -125,6 +132,21 @@ static void load_file(int i, double now)
     cut_note = cut;
     screen = SC_PLAY;
     if (cut) say(now, "LONGER THAN 10 MINUTES: THE FIRST 10 ARE LOADED");
+    dw_play(1);
+    ui_save();
+}
+
+static void open_live(double now)
+{
+    if (!dw_live()) { say(now, "NOT ENOUGH MEMORY"); return; }
+    snprintf(cur_name, sizeof(cur_name), "LIVE");
+    snprintf(cur_path, sizeof(cur_path), "%s", LIVE_PATH);
+    cut_note = 0;
+    if (P.freeze) { P.freeze = 0; push(); }
+    if (row == R_STRETCH) row = R_WINDOW;    /* stretch means nothing live: it is always now */
+    screen = SC_PLAY;
+    if (in_ok == 0) say(now, "NO INPUT YET: PLUG IN THE USB ADAPTER");
+    else say(now, "LISTENING. A FREEZES THE MOMENT");
     dw_play(1);
     ui_save();
 }
@@ -152,6 +174,7 @@ static void dice(double now)
     P.pitch = (rn() % 3 == 0) ? (int)(rn() % 13) - 6 : 0;
     P.drift = (int)(rn() % 4) * 10;
     push();
+    if (is_live()) { say(now, "ROLLED: WINDOW %d, SPREAD %d%%, DRIFT %d%%. L2 TO GO BACK", 1 << P.win, P.spread, P.drift); return; }
     dw_seek(rf());
     say(now, "ROLLED: X%.0f, WINDOW %d, SPREAD %d%%. L2 TO GO BACK", dw_stretch_value(P.stretch_i), 1 << P.win, P.spread);
 }
@@ -167,7 +190,7 @@ static void stop_or_rec_toggle(double now)
     DwView v; dw_view(&v);
     if (v.rec) { dw_rec_stop(); say(now, "SAVED TO STRETCHED/%s", v.rec_name); scan(); return; }
     if (!v.loaded) return;
-    if (dw_rec_start("stretched", cur_name)) { if (!v.playing) dw_play(1); say(now, "RECORDING WHAT YOU HEAR. START AGAIN TO STOP"); }
+    if (dw_rec_start("stretched", v.live ? "live" : cur_name)) { if (!v.playing) dw_play(1); say(now, "RECORDING WHAT YOU HEAR. START AGAIN TO STOP"); }
     else say(now, "COULD NOT MAKE THE FILE");
 }
 
@@ -176,25 +199,29 @@ static void action(int b, double now)
     if (screen == SC_FILES) {
         switch (b) {
         case B_UP: if (fsel > 0) fsel--; break;
-        case B_DOWN: if (fsel + 1 < nfiles) fsel++; break;
-        case B_L1: fsel = clampi(fsel - 8, 0, nfiles > 0 ? nfiles - 1 : 0); break;
-        case B_R1: fsel = clampi(fsel + 8, 0, nfiles > 0 ? nfiles - 1 : 0); break;
-        case B_A: if (nfiles) pending_load = fsel, load_after = now + 0.05; break;
+        case B_DOWN: if (fsel < nfiles) fsel++; break;
+        case B_L1: fsel = clampi(fsel - 8, 0, nfiles); break;
+        case B_R1: fsel = clampi(fsel + 8, 0, nfiles); break;
+        case B_A: pending_load = fsel == 0 ? PENDING_LIVE : fsel - 1; load_after = now + 0.05; break;
         case B_RIGHT: case B_START: { DwView v; dw_view(&v); if (v.loaded) screen = SC_PLAY; } break;
         case B_SELECT: scan(); say(now, "FOUND %d SOUNDS", nfiles); break;
         }
         return;
     }
     switch (b) {
-    case B_UP: if (row > 0) row--; break;
+    case B_UP: if (row > (is_live() ? R_WINDOW : 0)) row--; break;
     case B_DOWN: if (row + 1 < R_COUNT) row++; break;
     case B_LEFT: change(-1, held[B_Y]); break;
     case B_RIGHT: change(1, held[B_Y]); break;
     case B_B: { DwView v; dw_view(&v); dw_play(!v.playing); } break;
-    case B_A: P.freeze = !P.freeze; push(); say(now, P.freeze ? "FROZEN: THE SOUND HOLDS STILL" : "MOVING AGAIN"); break;
-    case B_X: P.loop = !P.loop; push(); say(now, P.loop ? "LOOPING" : "PLAYS ONCE, THEN STOPS"); break;
-    case B_L1: scrub(-1, held[B_Y]); break;
-    case B_R1: scrub(1, held[B_Y]); break;
+    case B_A:
+        P.freeze = !P.freeze; push();
+        if (is_live()) say(now, P.freeze ? "FROZEN: HOLDING THIS MOMENT. A TO LISTEN AGAIN" : "LISTENING");
+        else say(now, P.freeze ? "FROZEN: THE SOUND HOLDS STILL" : "MOVING AGAIN");
+        break;
+    case B_X: if (is_live()) break; P.loop = !P.loop; push(); say(now, P.loop ? "LOOPING" : "PLAYS ONCE, THEN STOPS"); break;
+    case B_L1: if (!is_live()) scrub(-1, held[B_Y]); break;
+    case B_R1: if (!is_live()) scrub(1, held[B_Y]); break;
     case B_R2: dice(now); break;
     case B_L2: if (have_undo) { DwParams t = P; P = P_undo; P_undo = t; push(); say(now, "BACK"); } break;
     case B_START: stop_or_rec_toggle(now); break;
@@ -220,7 +247,7 @@ void ui_release(int b, double now)
 
 int ui_tick(double now)
 {
-    if (pending_load >= 0 && now >= load_after) { int i = pending_load; pending_load = -1; load_file(i, now); }
+    if (pending_load >= 0 && now >= load_after) { int i = pending_load; pending_load = -1; if (i == PENDING_LIVE) open_live(now); else load_file(i, now); }
     static const int REP[6] = { B_UP, B_DOWN, B_LEFT, B_RIGHT, B_L1, B_R1 };
     for (int k = 0; k < 6; k++) {
         int b = REP[k];
@@ -306,21 +333,22 @@ static void toast_draw(double now)
 static void screen_files(double now)
 {
     (void)now;
-    if (nfiles == 0) {
-        dr_text_c(SCR_W / 2, 120, "NO SOUNDS YET", 2, ACC, 1.f);
-        dr_text_c(SCR_W / 2, 170, "COPY WAV FILES INTO", 1, DIM, 1.f);
-        dr_text_c(SCR_W / 2, 186, "APPS/DWELL/SOUNDS", 1, INK, 1.f);
-        dr_text_c(SCR_W / 2, 214, "FERRIC MIXDOWNS SHOW UP HERE BY THEMSELVES", 1, DIM, 1.f);
-        dr_text_c(SCR_W / 2, 240, "THEN PRESS SELECT TO LOOK AGAIN", 1, DIM, 1.f);
-        return;
-    }
     const int rows = 13, rh = 22, y0 = 30;
+    int nrows = nfiles + 1;
     if (fsel < ftop) ftop = fsel;
     if (fsel >= ftop + rows) ftop = fsel - rows + 1;
-    for (int i = 0; i < rows && ftop + i < nfiles; i++) {
-        const WavInfo *w = &files[ftop + i];
+    for (int i = 0; i < rows && ftop + i < nrows; i++) {
         int y = y0 + i * rh, on = ftop + i == fsel;
         if (on) { dr_round(10, y, SCR_W - 20, rh - 2, 4, PANEL, 1.f); dr_round_line(10, y, SCR_W - 20, rh - 2, 4, ACC, 1.f); }
+        if (ftop + i == 0) {   /* LIVE: whatever comes in through the adapter */
+            dr_text(20, y + 7, "LIVE INPUT", 1, on ? ACC : INK, 1.f);
+            const char *st = in_ok == 0 ? "NO ADAPTER" : "THE SYNTH, AS YOU PLAY";
+            dr_text_r(SCR_W - 20, y + 7, st, 1, in_ok == 0 ? HOT : on ? ACC : DIM, in_ok == 0 ? 1.f : .8f);
+            if (!strcmp(cur_path, LIVE_PATH)) dr_disc(14.f, (float)y + 10.f, 2.f, ACC, 1.f);
+            dr_blend(20, y + rh - 1, SCR_W - 40, 1, FAINT, 1.f);
+            continue;
+        }
+        const WavInfo *w = &files[ftop + i - 1];
         char nm[64], t[24];
         upper(nm, w->name, sizeof(nm));
         if (strlen(nm) > 34) nm[34] = 0;
@@ -328,11 +356,18 @@ static void screen_files(double now)
         dr_text(20, y + 7, nm, 1, on ? ACC : INK, 1.f);
         dr_text_r(SCR_W - 20, y + 7, t, 1, on ? ACC : DIM, 1.f);
         dr_text_r(SCR_W - 90, y + 7, w->group, 1, DIM, .6f);
-        if (!strcmp(files[ftop + i].path, cur_path)) dr_disc(14.f, (float)y + 10.f, 2.f, ACC, 1.f);
+        if (!strcmp(w->path, cur_path)) dr_disc(14.f, (float)y + 10.f, 2.f, ACC, 1.f);
     }
-    if (nfiles > rows) {   /* where we are in a long list */
-        int h = (rows * rh) * rows / nfiles;
-        int y = y0 + (rows * rh - h) * ftop / (nfiles - rows);
+    if (nfiles == 0) {
+        dr_text_c(SCR_W / 2, 120, "NO SOUNDS YET", 2, ACC, 1.f);
+        dr_text_c(SCR_W / 2, 170, "COPY WAV FILES INTO", 1, DIM, 1.f);
+        dr_text_c(SCR_W / 2, 186, "APPS/DWELL/SOUNDS", 1, INK, 1.f);
+        dr_text_c(SCR_W / 2, 214, "FERRIC MIXDOWNS SHOW UP HERE BY THEMSELVES", 1, DIM, 1.f);
+        dr_text_c(SCR_W / 2, 240, "THEN PRESS SELECT TO LOOK AGAIN", 1, DIM, 1.f);
+    }
+    if (nrows > rows) {   /* where we are in a long list */
+        int h = (rows * rh) * rows / nrows;
+        int y = y0 + (rows * rh - h) * ftop / (nrows - rows);
         dr_blend(SCR_W - 6, y, 2, h < 8 ? 8 : h, DIM, 1.f);
     }
 }
@@ -392,11 +427,26 @@ static void screen_play(double now, const UiEnv *env)
         int past = x < head;
         if (amp >= 0.5f) dr_vline(wx + x, (int)(mid - amp), (int)(mid + amp), past ? DIM : INK, past ? .7f : .95f);
     }
-    if (!P.loop) dr_text(wx + 4, wy + 3, "ONCE", 1, DIM, 1.f);
+    if (!P.loop && !v.live) dr_text(wx + 4, wy + 3, "ONCE", 1, DIM, 1.f);
     dr_vline(wx + head, wy - 2, wy + wh + 2, HOT, 1.f);
     dr_glow((float)(wx + head), mid, 14.f, GLOWC, v.playing ? .5f : .25f);
 
     char a[24], b[24], c[24], line[96];
+    if (v.live) {
+        if (in_ok == 0) {
+            dr_round(wx + ww / 2 - 150, (int)mid - 14, 300, 28, 5, PANEL, .95f);
+            dr_text_c(wx + ww / 2, (int)mid - 4, "NO INPUT: PLUG IN THE USB ADAPTER", 1, HOT, 1.f);
+        }
+        dr_text(wx, wy + wh + 10, P.freeze ? "FROZEN: NOTHING NEW COMES IN" : "LISTENING: THE LAST 10 SECONDS", 1, P.freeze ? HOT : INK, 1.f);
+        /* what comes in */
+        int mx = wx + ww - 120;
+        dr_text(mx - 22, wy + wh + 10, "IN", 1, DIM, 1.f);
+        dr_blend(mx, wy + wh + 10, 120, 5, FAINT, 1.f);
+        float idb = v.in_peak > 0.f ? 20.f * log10f(v.in_peak) : -90.f;
+        int iw = (int)(clampf((idb + 48.f) / 48.f, 0.f, 1.f) * 120);
+        if (iw > 0) dr_blend(mx, wy + wh + 10, iw, 5, idb > -1.f ? HOT : INK, P.freeze ? .35f : 1.f);
+        goto settings;
+    }
     fmt_time(v.pos * v.seconds, a, sizeof(a));
     fmt_time(v.seconds, b, sizeof(b));
     snprintf(line, sizeof(line), "%s / %s", a, b);
@@ -407,9 +457,16 @@ static void screen_play(double now, const UiEnv *env)
     dr_text_r(wx + ww, wy + wh + 10, v.out_seconds < 0 ? "FROZEN" : line, 1, v.out_seconds < 0 ? HOT : DIM, 1.f);
 
     /* the settings */
+settings:;
     const int px = 16, py = 146, pw = 238, rh = 26;
     for (int r = 0; r < R_COUNT; r++) {
         int y = py + r * rh, on = r == row;
+        if (v.live && r == R_STRETCH) {   /* live is always now: nothing to stretch */
+            dr_round_line(px, y, pw, rh - 3, 4, FAINT, 1.f);
+            dr_text(px + 8, y + 9, ROW_NAME[r], 1, FAINT, 1.f);
+            dr_text_r(px + pw - 8, y + 9, "LIVE: ALWAYS NOW", 1, FAINT, 1.f);
+            continue;
+        }
         dr_round(px, y, pw, rh - 3, 4, on ? PANEL : DEEP, 1.f);
         if (on) dr_round_line(px, y, pw, rh - 3, 4, ACC, 1.f);
         dr_text(px + 8, y + 9, ROW_NAME[r], 1, on ? ACC : DIM, 1.f);
@@ -423,7 +480,9 @@ static void screen_play(double now, const UiEnv *env)
         dr_blend(px + 8, y + rh - 6, pw - 16, 1, FAINT, 1.f);
         dr_blend(px + 8, y + rh - 6, (int)((pw - 16) * param_frac(r)), 1, on ? ACC : DIM, 1.f);
     }
-    wrap_text(px, py + R_COUNT * rh + 6, pw, ROW_HELP[row], DIM);
+    if (v.live && row == R_DRIFT) wrap_text(px, py + R_COUNT * rh + 6, pw, "LETS IT REACH BACK INTO THE LAST FEW SECONDS BY ITSELF.", DIM);
+    else if (v.live && row == R_WINDOW) wrap_text(px, py + R_COUNT * rh + 6, pw, "BIG: SMOOTH, AND IT FOLLOWS YOU SLOWLY. SMALL: GRAINY, AND IT FOLLOWS QUICKLY.", DIM);
+    else wrap_text(px, py + R_COUNT * rh + 6, pw, ROW_HELP[row], DIM);
 
     /* what it sounds like right now */
     const int sx = 270, sy = 146, sw = 226, sh = R_COUNT * rh - 3;
@@ -446,16 +505,16 @@ static void screen_play(double now, const UiEnv *env)
     /* the switches */
     int x = sx;
     const int cy = sy + sh + 22;
-    const char *chip[4]; int on[4];
-    chip[0] = v.playing ? "PLAYING" : "STOPPED"; on[0] = v.playing;
-    chip[1] = "FREEZE"; on[1] = P.freeze;
-    chip[2] = "LOOP"; on[2] = P.loop;
+    const char *chip[4]; int on[4], nchip = 0, recchip;
+    chip[nchip] = v.playing ? "PLAYING" : "STOPPED"; on[nchip++] = v.playing;
+    chip[nchip] = "FREEZE"; on[nchip++] = P.freeze;
+    if (!v.live) { chip[nchip] = "LOOP"; on[nchip++] = P.loop; }
     char rec[40];
     if (v.rec) { char t[24]; fmt_time(v.rec_seconds, t, sizeof(t)); snprintf(rec, sizeof(rec), "REC %s", t); } else snprintf(rec, sizeof(rec), "REC");
-    chip[3] = rec; on[3] = v.rec;
-    for (int i = 0; i < 4; i++) {
+    recchip = nchip; chip[nchip] = rec; on[nchip++] = v.rec;
+    for (int i = 0; i < nchip; i++) {
         int w = dr_text_w(chip[i], 1) + 12;
-        if (on[i]) { dr_round(x, cy, w, 16, 4, i == 3 ? HOT : ACC, .95f); dr_text(x + 6, cy + 5, chip[i], 1, DEEP, 1.f); }
+        if (on[i]) { dr_round(x, cy, w, 16, 4, i == recchip ? HOT : ACC, .95f); dr_text(x + 6, cy + 5, chip[i], 1, DEEP, 1.f); }
         else { dr_round_line(x, cy, w, 16, 4, FAINT, 1.f); dr_text(x + 6, cy + 5, chip[i], 1, DIM, 1.f); }
         x += w + 6;
     }
@@ -495,7 +554,8 @@ void ui_draw(uint32_t *fb, double now, const UiEnv *env)
     } else {
         screen_play(now, env);
         top_bar(env, cur_name);
-        hints("B PLAY  A FREEZE  X LOOP  START REC  L1/R1 SCRUB  R2 DICE  SELECT FILES");
+        if (is_live()) hints("B PLAY  A FREEZE  START REC  R2 DICE  SELECT LIST");
+        else hints("B PLAY  A FREEZE  X LOOP  START REC  L1/R1 SCRUB  R2 DICE  SELECT FILES");
     }
     toast_draw(now);
     dr_scanlines(.82f);

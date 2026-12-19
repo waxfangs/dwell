@@ -28,6 +28,8 @@ typedef struct {
 
 typedef struct {
     int loaded;
+    int live;                    /* listening to the input instead of a sound */
+    float in_peak;               /* what is coming in, 0..1 */
     int playing, ended;
     int rec;                     /* recording what is heard */
     double pos;                  /* where the read position is, 0..1 of the sound */
@@ -47,6 +49,9 @@ void dw_quit(void);
 /* Takes 16-bit samples (r may be NULL for mono); the stretcher owns them from now on. */
 int  dw_load(int16_t *l, int16_t *r, long frames, int rate_of_file);
 void dw_unload(void);
+/* Live: listen to what comes in (engine_process's input) and dwell on the newest moment.
+ * FREEZE holds the moment and stops taking in new sound. */
+int  dw_live(void);
 void dw_set(const DwParams *p);
 void dw_play(int on);
 void dw_seek(double frac);                       /* 0..1 */

@@ -35,6 +35,7 @@ static void run(double secs)    /* the sound card and the clock, 4x faster than 
 {
     static float l[512], r[512];
     for (double s = 0; s < secs; s += 512.0 / 48000) {
+        memset(l, 0, sizeof(l)); memset(r, 0, sizeof(r));   /* nothing comes in (it is handed back as output) */
         engine_process(l, r, 512);
         T += 512.0 / 48000;
         ui_tick(T);
@@ -62,7 +63,7 @@ int main(int argc, char **argv)
     ui_splash(fb); { char p[300]; snprintf(p, sizeof(p), "%s/0-splash.ppm", outdir); FILE *f = fopen(p, "wb"); if (f) { fprintf(f, "P6\n%d %d\n255\n", SCR_W, SCR_H); for (int i = 0; i < SCR_W * SCR_H; i++) { fputc((fb[i] >> 16) & 255, f); fputc((fb[i] >> 8) & 255, f); fputc(fb[i] & 255, f); } fclose(f); } }
 
     printf("opening a sound\n");
-    tap(B_DOWN); tap(B_UP);
+    tap(B_DOWN); tap(B_DOWN); tap(B_UP);
     ui_press(B_A, T); run(0.02); ui_release(B_A, T);
     shot("2-loading");
     run(0.5);
@@ -109,6 +110,36 @@ int main(int argc, char **argv)
     tap(B_DOWN); tap(B_DOWN); tap(B_DOWN);
     ui_press(B_A, T); run(0.02); ui_release(B_A, T); run(1.0); dw_view(&v);
     CHECK(v.loaded && v.seconds > 3.0, "the recording opens too (%.1f s)", v.seconds);
+
+    printf("live: the synth through the adapter\n");
+    dw_view(&v); unsigned gaps0 = v.gaps; printf("  (gaps so far %u)\n", gaps0);
+    ui_input(1);
+    tap(B_SELECT);
+    for (int i = 0; i < 8; i++) tap(B_UP);
+    tap(B_A); run(0.2); dw_view(&v);
+    CHECK(ui_screen() == 1 && v.live && v.playing, "LIVE INPUT is the first row and opens");
+    {   /* a synth note comes in, then stops */
+        static float l[512], r[512];
+        for (double s = 0; s < 3.0; s += 512.0 / 48000) {
+            for (int i = 0; i < 512; i++) { double t = T + i / 48000.0; l[i] = (float)(0.4 * sin(6.2831853 * 220 * t) * (0.6 + 0.4 * sin(6.2831853 * 0.7 * t))); r[i] = 0.f; }
+            engine_process(l, r, 512);
+            T += 512.0 / 48000; ui_tick(T); usleep(2600);
+        }
+    }
+    dw_view(&v);
+    CHECK(v.peak > 0.05 && v.in_peak > 0.03, "what comes in comes out, dwelt on (in %.2f, out %.2f)", v.in_peak, v.peak);
+    CHECK(v.gaps == gaps0, "no gaps live (%u)", v.gaps - gaps0);
+    shot("9-live");
+    tap(B_A); run(1.5); dw_view(&v);
+    CHECK(v.peak > 0.05, "frozen: the moment keeps sounding after the playing stopped (out %.2f)", v.peak);
+    shot("10-live-frozen");
+    tap(B_A);
+    run(8.0); dw_view(&v);
+    CHECK(v.peak < 0.02, "unfrozen: back to now, which is quiet (out %.3f)", v.peak);
+    ui_input(0); run(0.1);
+    shot("11-live-no-adapter");
+    tap(B_SELECT);
+    shot("12-files-live-row");
 
     printf("quitting: holding MENU\n");
     ui_press(B_MENU, T);

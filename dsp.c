@@ -25,11 +25,22 @@ static double src_rate_ratio = 1.0;      /* file rate / output rate: read positi
 static volatile int loaded;
 static uint8_t overview[DW_OV];
 
+/* live: what comes in from the adapter, kept as a rolling stretch of sound */
+#define LIVE_N (1 << 20)                 /* frames: about 22 s at 48 kHz */
+#define LIVE_MASK (LIVE_N - 1)
+#define LIVE_SHOWN (48000L * 10)         /* the last 10 s are drawn */
+static int16_t *live_buf;
+static volatile int live;
+static volatile unsigned lw;             /* frames written, free-running */
+static volatile float in_peak;
+static float in_avg[2];
+
 /* controls: written by the main thread, read by the worker (plain words, so no lock) */
 static volatile DwParams P = { 15, 12, 0, 0, -6, 0, 0, 1 };
 static volatile int want_play;
 static volatile double seek_to = -1.0;
 static volatile int duck;
+static volatile int gain_reset;          /* a new sound: start from silence */
 
 /* the output ring */
 static float ring_l[RING], ring_r[RING];
@@ -146,10 +157,12 @@ static void do_frame(int c, double at, int loop, int pitch_st, int spread, int s
 {
     const int16_t *s = src[c] ? src[c] : src[0];
     long start = (long)floor(at) - H;
+    long lnow = (long)__atomic_load_n(&lw, __ATOMIC_ACQUIRE);
     for (int i = 0; i < N; i++) {
         long idx = start + i;
         float v;
-        if (loop) { idx %= nsrc; if (idx < 0) idx += nsrc; v = (float)s[idx]; }
+        if (live) v = (idx < 0 || idx >= lnow || idx < lnow - LIVE_N) ? 0.f : (float)live_buf[idx & LIVE_MASK];
+        else if (loop) { idx %= nsrc; if (idx < 0) idx += nsrc; v = (float)s[idx]; }
         else v = (idx < 0 || idx >= nsrc) ? 0.f : (float)s[idx];
         fre[i] = v * (1.f / 32768.f) * wa[i];
         fim[i] = 0.f;
@@ -292,7 +305,7 @@ static void produce(void)
         if (!make_window(p.win)) { nlog("not enough memory for a window of %d", 1 << p.win); P.win = 12; return; }
     }
     double sk = seek_to;
-    if (sk >= 0.0) { pos = sk * (double)nsrc; seek_to = -1.0; }
+    if (sk >= 0.0) { if (!live) pos = sk * (double)nsrc; seek_to = -1.0; }
 
     /* where the read position is, and how fast it creeps */
     float base = dw_stretch_value(p.stretch_i);
@@ -305,6 +318,16 @@ static void produce(void)
     float stretch = base * exp2f(drift_walk * dr * 2.f);   /* up to two octaves either way */
     if (stretch < 1.f) stretch = 1.f;
     stretch_shown = stretch;
+
+    /* live: dwell on the newest moment (drift reaches back up to 3 s); frozen: stay where it is */
+    double lnow = (double)__atomic_load_n(&lw, __ATOMIC_ACQUIRE);
+    if (live) {
+        double newest = lnow - (double)H;
+        if (!p.freeze) pos = newest - (double)(drift_walk + 1.f) * 0.5 * dr * 3.0 * out_rate;
+        double oldest = lnow - (double)LIVE_N + (double)N;
+        if (pos > newest) pos = newest;
+        if (pos < oldest) pos = oldest;
+    }
 
     int shown = 1;
     for (int c = 0; c < 2; c++) do_frame(c, pos, p.loop, p.pitch, p.spread, shown);
@@ -333,6 +356,19 @@ static void produce(void)
     pthread_mutex_unlock(&rec_mx);
     __atomic_store_n(&rw, rw + (unsigned)H, __ATOMIC_RELEASE);
     (void)pk;
+
+    if (live) {   /* the picture: the last 10 s coming in, and where it is listening */
+        double a0 = lnow - (double)LIVE_SHOWN;
+        for (int c = 0; c < DW_OV; c++) {
+            long a = (long)(a0 + (double)c * LIVE_SHOWN / DW_OV), b = (long)(a0 + (double)(c + 1) * LIVE_SHOWN / DW_OV);
+            int m = 0;
+            for (long i = a; i < b; i += 61) if (i >= 0 && i < (long)lnow && i >= (long)lnow - LIVE_N) { int v = abs((int)live_buf[i & LIVE_MASK]); if (v > m) m = v; }
+            overview[c] = (uint8_t)(m >> 7);
+        }
+        double f = (pos - a0) / (double)LIVE_SHOWN;
+        pos_shown = f < 0 ? 0 : f > 1 ? 1 : f;
+        return;
+    }
 
     /* creep forward: the file's own rate against the output rate, the stretch, and a little wander */
     if (!p.freeze) pos += (double)H * src_rate_ratio / (double)stretch;
@@ -363,6 +399,29 @@ void engine_duck(int on) { duck = on; }
 void engine_process(float *l, float *r, int frames)
 {
     static float gain;
+    if (gain_reset) { gain = 0.f; gain_reset = 0; }
+    if (live) {
+        /* what comes in: the adapter is usually mono, on one side or both, so use the side
+         * that has sound (or both, mixed); while frozen, nothing new is kept */
+        float pl = 0.f, pr = 0.f;
+        for (int i = 0; i < frames; i++) { float a = fabsf(l[i]), b = fabsf(r[i]); if (a > pl) pl = a; if (b > pr) pr = b; }
+        in_avg[0] = pl > in_avg[0] ? pl : in_avg[0] * 0.995f;
+        in_avg[1] = pr > in_avg[1] ? pr : in_avg[1] * 0.995f;
+        float wl = 0.5f, wr = 0.5f;
+        if (in_avg[1] < in_avg[0] * 0.05f) { wl = 1.f; wr = 0.f; }
+        else if (in_avg[0] < in_avg[1] * 0.05f) { wl = 0.f; wr = 1.f; }
+        float ip = in_peak * 0.85f, pk = wl * pl + wr * pr;
+        in_peak = pk > ip ? pk : ip;
+        if (!P.freeze) {
+            unsigned w = lw;
+            for (int i = 0; i < frames; i++) {
+                float v = l[i] * wl + r[i] * wr;
+                v = v > 1.f ? 1.f : v < -1.f ? -1.f : v;
+                live_buf[(w + (unsigned)i) & LIVE_MASK] = (int16_t)(v * 32767.f);
+            }
+            __atomic_store_n(&lw, w + (unsigned)frames, __ATOMIC_RELEASE);
+        }
+    }
     int target = want_play && !duck && loaded;
     unsigned avail = __atomic_load_n(&rw, __ATOMIC_ACQUIRE) - rr;
     float pk = 0.f;
@@ -400,6 +459,8 @@ void dw_quit(void)
     free_window();
     free(src[0]); if (src[1] != src[0]) free(src[1]);
     src[0] = src[1] = NULL;
+    live = 0;
+    free(live_buf); live_buf = NULL;
 }
 
 void dw_unload(void)
@@ -407,7 +468,9 @@ void dw_unload(void)
     dw_rec_stop();
     want_play = 0;
     loaded = 0;
-    usleep(30000);                      /* let the worker finish the frame it is on */
+    live = 0;
+    usleep(80000);                      /* let the old sound fade out, and the worker finish its frame */
+    gain_reset = 1;
     free(src[0]); if (src[1] != src[0]) free(src[1]);
     src[0] = src[1] = NULL; nsrc = 0;
     rr = rw = 0;
@@ -435,6 +498,23 @@ int dw_load(int16_t *l, int16_t *r, long frames, int file_rate)
     return 1;
 }
 
+int dw_live(void)
+{
+    dw_unload();
+    if (!live_buf) live_buf = calloc(LIVE_N, sizeof(int16_t));
+    if (!live_buf) return 0;
+    memset(live_buf, 0, sizeof(int16_t) * LIVE_N);
+    lw = 0; in_peak = 0.f; in_avg[0] = in_avg[1] = 0.f;
+    nsrc = LIVE_N; src_rate_ratio = 1.0;
+    pos = 0; pos_shown = 1; ended_flag = 0; seek_to = -1.0;
+    drift_walk = drift_v = 0.f;
+    if (cur_win > 0) { memset(tail[0], 0, sizeof(float) * H); memset(tail[1], 0, sizeof(float) * H); tail_ok = 0; }
+    memset(overview, 0, sizeof(overview));
+    live = 1;
+    loaded = 1;
+    return 1;
+}
+
 void dw_set(const DwParams *p) { P = *p; }
 void dw_play(int on)
 {
@@ -451,13 +531,15 @@ void dw_view(DwView *v)
     v->playing = want_play;
     v->ended = ended_flag;
     v->pos = pos_shown;
-    v->seconds = loaded ? (double)nsrc / (src_rate_ratio * out_rate) : 0;
+    v->live = live;
+    v->in_peak = in_peak;
+    v->seconds = !loaded ? 0 : live ? (double)LIVE_SHOWN / out_rate : (double)nsrc / (src_rate_ratio * out_rate);
     v->stretch = stretch_shown;
     v->peak = peak_out;
     for (int b = 0; b < DW_BANDS; b++) v->bands[b] = bands_v[b];
     v->gaps = gaps;
     DwParams p = P;
-    if (p.freeze) v->out_seconds = -1;
+    if (p.freeze || live) v->out_seconds = -1;
     else v->out_seconds = (1.0 - pos_shown) * v->seconds * (double)stretch_shown;
     pthread_mutex_lock(&rec_mx);
     v->rec = recf != NULL;

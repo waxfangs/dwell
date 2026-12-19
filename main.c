@@ -15,13 +15,13 @@
 #include "battery.h"
 #include "log.h"
 
-#define VERSION "0.1.0"
+#define VERSION "0.2.0"
 
 static volatile int running = 1;
 static void on_signal(int s) { (void)s; running = 0; }
 
 /* ---------- settings (controls.cfg) ---------- */
-static AudioConfig acfg = { 48000, 512, "none", "auto" };
+static AudioConfig acfg = { 48000, 512, "auto", "auto" };
 static char audio_driver[32] = "auto";
 static int nintendo_labels = 1;
 static int raw_btn[B_COUNT] = { -1, -1, -1, -1, 1, 0, 3, 2, 4, 5, -1, -1, 7, 6, 8 };
@@ -47,6 +47,7 @@ static void load_config(void)
         trim_ws(k); while (*v == ' ') v++; trim_ws(v);
         if (!strcmp(k, "buffer")) acfg.frames = atoi(v);
         else if (!strcmp(k, "sample_rate")) acfg.rate = atoi(v);
+        else if (!strcmp(k, "live_input")) snprintf(acfg.in_dev, sizeof(acfg.in_dev), "%s", v);
         else if (!strcmp(k, "output_device")) snprintf(acfg.out_dev, sizeof(acfg.out_dev), "%s", v);
         else if (!strcmp(k, "audio_driver")) snprintf(audio_driver, sizeof(audio_driver), "%s", v);
         else if (!strcmp(k, "labels")) nintendo_labels = strcmp(v, "xbox") != 0;
@@ -201,7 +202,6 @@ int main(int argc, char **argv)
     nlog("DWELL %s", VERSION);
     load_config();
     if (strcmp(audio_driver, "auto") != 0) setenv("SDL_AUDIODRIVER", audio_driver, 1);
-    snprintf(acfg.in_dev, sizeof(acfg.in_dev), "none");   /* DWELL only plays */
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) != 0) {
         nlog("SDL_Init failed: %s", SDL_GetError());
         return 1;
@@ -263,6 +263,7 @@ int main(int argc, char **argv)
         AudioStatus as;
         audio_status(&as);
         if (now >= next_bat) { battery_read(&bat, &chg); next_bat = now + 30.0; }
+        ui_input(as.in_ok);
         UiEnv env = { bat, chg, as.out_ok ? as.out_label : "NO OUTPUT", as.out_ok };
         ui_draw(g_fb, now, &env);
         present();

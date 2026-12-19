@@ -1,4 +1,4 @@
-DWELL 0.1.0 - Paulstretch for the TrimUI Brick Pro.
+DWELL 0.2.0 - Paulstretch for the TrimUI Brick Pro.
 
 Pick a sound and let it dwell: the same moment, stretched out into a drone.
 A second can last half an hour. Nothing is looped or sped up; every slice of
@@ -17,6 +17,18 @@ float). Anything FERRIC has mixed down (Apps/FERRIC/mixdowns) shows up on its
 own. What you record in DWELL lands in Apps/DWELL/stretched, and is on the
 list too, so you can stretch a stretch. Up to 10 minutes of a sound is loaded.
 Two short demo sounds come with it.
+
+LIVE INPUT
+The top of the list. Plug your synth into the USB adapter, open LIVE INPUT
+and play: DWELL always dwells on the newest moment, so what you play melts
+into a cloud as you play it.
+A             FREEZE: hold this moment and stop taking in new sound. Play
+              over it freely; press A again to listen again.
+WINDOW        big: smooth, follows you slowly. Small: grainy, follows quickly.
+DRIFT         lets it reach back into the last few seconds by itself.
+START         records what you hear to STRETCHED (as live-001.wav, ...).
+STRETCH, LOOP and scrubbing do nothing live: it is always now.
+If it says NO ADAPTER, plug the adapter in; it is picked up within seconds.
 
 THE LIST
 Up / Down     choose            A    open it (it starts playing)

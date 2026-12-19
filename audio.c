@@ -427,6 +427,11 @@ static void try_open(void)
         } else {
             for (int i = 0; i < n && !nm; i++) { const char *d = SDL_GetAudioDeviceName(i, 1); if (d && contains_ci(d, "usb")) nm = d; }
         }
+        /* DWELL: only the adapter (or the named device), never some other built-in input;
+         * "default" in controls.cfg asks for the system's own choice */
+        static int listed;
+        if (!nm && !listed) { listed = 1; for (int i = 0; i < n; i++) nlog("input %d: %s", i, SDL_GetAudioDeviceName(i, 1)); }
+        if (!nm && strcmp(cfg.in_dev, "default") != 0) return;
         snprintf(in_name, sizeof(in_name), "%s", nm ? nm : "default");
         int f = 0;
         SDL_AudioDeviceID id = open_dev(1, nm, NULL, &f);
