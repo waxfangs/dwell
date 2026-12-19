@@ -1,0 +1,6 @@
+{
+    "label": "DWELL",
+    "icon": "icon.png",
+    "launch": "launch.sh",
+    "description": "Paulstretch for your pocket: load a sound and let it dwell, stretched into a drone"
+}

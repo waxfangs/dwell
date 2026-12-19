@@ -1,0 +1,49 @@
+name: Build DWELL
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The stretcher on its own, and a whole session through the real screens
+        run: make sim
+      - name: main.c still builds against SDL's calls
+        run: make check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dwell-sim-screens
+          path: shots
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Build for the Brick Pro
+        run: sh trimui/build-docker.sh
+      - name: Check what it needs from the system
+        run: |
+          echo "newest glibc symbol: $(objdump -T dist/Apps/DWELL/dwell 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          readelf -d dist/Apps/DWELL/dwell | grep NEEDED
+          readelf -h dist/Apps/DWELL/dwell | grep Machine
+      - name: Pack it
+        run: cd dist && zip -qr ../DWELL-for-Brick-Pro.zip Apps && ls -la ../DWELL-for-Brick-Pro.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dwell-brick-pro
+          path: dist
+      - name: Put it on the Releases page
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="v$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' main.c)"
+          if gh release view "$V" >/dev/null 2>&1; then
+            gh release upload "$V" DWELL-for-Brick-Pro.zip --clobber
+          else
+            gh release create "$V" DWELL-for-Brick-Pro.zip --title "DWELL ${V#v}" --notes "Unzip, then copy the Apps folder onto the Brick Pro's SD card and open DWELL from Apps. Put your own .wav files in Apps/DWELL/sounds."
+          fi
