@@ -141,6 +141,11 @@ int main(int argc, char **argv)
     tap(B_SELECT);
     shot("12-files-live-row");
 
+    printf("the volume buttons\n");
+    ui_volume(-1, 0, T);   /* the Brick's speaker: left to the firmware */
+    ui_volume(1, 1, T); ui_volume(1, 1, T); run(0.3);
+    shot("14-volume");
+    run(2.0);
     printf("quitting: holding MENU\n");
     ui_press(B_MENU, T);
     int q = 0; for (int i = 0; i < 40 && !q; i++) { T += 0.05; q = ui_tick(T); }

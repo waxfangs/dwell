@@ -14,6 +14,13 @@
 #include "draw.h"
 #include "battery.h"
 #include "log.h"
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <sys/ioctl.h>
+#ifdef __linux__
+#include <linux/input.h>
+#endif
 
 #define VERSION "0.2.0"
 
@@ -67,6 +74,51 @@ static double clock_now(void)
     static Uint64 p0;
     if (!p0) p0 = SDL_GetPerformanceCounter();
     return (double)(SDL_GetPerformanceCounter() - p0) / (double)SDL_GetPerformanceFrequency();
+}
+
+/* ---------- the volume buttons ----------
+ * The firmware turns its own volume with them, which only reaches the Brick's
+ * speaker. With the USB adapter, DWELL turns its VOLUME instead. They are read
+ * straight from the kernel (without taking them away from the firmware). */
+#define MAX_VOLDEV 4
+static int voldev[MAX_VOLDEV], nvoldev;
+static void vol_open(void)
+{
+#ifdef __linux__
+    DIR *d = opendir("/dev/input");
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) && nvoldev < MAX_VOLDEV) {
+        if (strncmp(de->d_name, "event", 5)) continue;
+        char p[64]; snprintf(p, sizeof(p), "/dev/input/%s", de->d_name);
+        int fd = open(p, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        unsigned long bits[KEY_MAX / (8 * sizeof(long)) + 1];
+        memset(bits, 0, sizeof(bits));
+        int has = ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) >= 0 &&
+                  (bits[KEY_VOLUMEUP / (8 * sizeof(long))] >> (KEY_VOLUMEUP % (8 * sizeof(long))) & 1);
+        if (has) { voldev[nvoldev++] = fd; nlog("volume buttons: %s", p); } else close(fd);
+    }
+    closedir(d);
+#endif
+}
+/* +1 up, -1 down for each press (and each repeat while held), 0 when nothing */
+static int vol_read(void)
+{
+    int dir = 0;
+#ifdef __linux__
+    struct input_event ev[16];
+    for (int i = 0; i < nvoldev; i++) {
+        ssize_t n;
+        while ((n = read(voldev[i], ev, sizeof(ev))) > 0)
+            for (int k = 0; k < (int)(n / sizeof(ev[0])); k++)
+                if (ev[k].type == EV_KEY && ev[k].value >= 1) {
+                    if (ev[k].code == KEY_VOLUMEUP) dir++;
+                    else if (ev[k].code == KEY_VOLUMEDOWN) dir--;
+                }
+    }
+#endif
+    return dir;
 }
 
 /* ---------- the pad: SDL's mapping, a learned pad.cfg (from another app), or raw buttons ---------- */
@@ -237,12 +289,18 @@ int main(int argc, char **argv)
 
     int bat = -1, chg = 0;
     double next_bat = 0;
+    int on_adapter = 0;
+    vol_open();
     while (running) {
         double now = clock_now();
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
             case SDL_QUIT: running = 0; break;
+            case SDL_KEYDOWN:   /* in case the volume buttons arrive this way instead */
+                if (!nvoldev && e.key.keysym.sym == SDLK_VOLUMEUP) ui_volume(1, on_adapter, now);
+                else if (!nvoldev && e.key.keysym.sym == SDLK_VOLUMEDOWN) ui_volume(-1, on_adapter, now);
+                break;
             case SDL_CONTROLLERBUTTONDOWN: { int b = pad_btn(e.cbutton.button); if (b >= 0) press(b); } break;
             case SDL_CONTROLLERBUTTONUP: { int b = pad_btn(e.cbutton.button); if (b >= 0) release(b); } break;
             case SDL_CONTROLLERAXISMOTION:
@@ -258,12 +316,14 @@ int main(int argc, char **argv)
             case SDL_AUDIODEVICEREMOVED: audio_device_event(0, e.adevice.iscapture, e.adevice.which); break;
             }
         }
+        { int v = vol_read(); if (v) ui_volume(v, on_adapter, now); }
         if (ui_tick(now)) running = 0;
         audio_poll(now);
         AudioStatus as;
         audio_status(&as);
         if (now >= next_bat) { battery_read(&bat, &chg); next_bat = now + 30.0; }
         ui_input(as.in_ok);
+        on_adapter = as.out_ok && !strcmp(as.out_label, "ADAPTER");
         UiEnv env = { bat, chg, as.out_ok ? as.out_label : "NO OUTPUT", as.out_ok };
         ui_draw(g_fb, now, &env);
         present();

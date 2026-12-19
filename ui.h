@@ -21,5 +21,7 @@ int  ui_screen(void);
 int  ui_file_count(void);
 /* main: is the input (the USB adapter) open right now */
 void ui_input(int ok);
+/* the volume buttons: +1 / -1. adapter: the output is the USB adapter */
+void ui_volume(int dir, int adapter, double now);
 
 #endif

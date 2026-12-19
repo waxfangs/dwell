@@ -58,7 +58,8 @@ SPREAD    smears nearby pitches together: shimmer, then wind and air.
 PITCH     up or down in semitones (12 = an octave), without changing the length.
 TONE      left: darker and softer. Right: brighter and airier. Same loudness.
 DRIFT     lets the stretch and the place in the sound wander by themselves.
-LEVEL     the volume.
+VOLUME    how loud, -40 to +6 dB. With the USB adapter, the Brick's volume
+          buttons turn this (the firmware's volume only reaches the speaker).
 
 NOTES
 - DWELL opens where you left it: the last sound, or LIVE INPUT.

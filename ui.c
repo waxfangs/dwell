@@ -17,7 +17,7 @@
 enum { SC_FILES, SC_PLAY };
 /* live, the first row is DRY instead of STRETCH (live is always now: nothing to stretch) */
 enum { R_STRETCH, R_WINDOW, R_SPREAD, R_PITCH, R_TONE, R_DRIFT, R_LEVEL, R_COUNT };
-static const char *ROW_NAME[R_COUNT] = { "STRETCH", "WINDOW", "SPREAD", "PITCH", "TONE", "DRIFT", "LEVEL" };
+static const char *ROW_NAME[R_COUNT] = { "STRETCH", "WINDOW", "SPREAD", "PITCH", "TONE", "DRIFT", "VOLUME" };
 static const char *ROW_HELP[R_COUNT] = {
     "HOW MUCH LONGER IT LASTS. X2000: A SECOND BECOMES HALF AN HOUR.",
     "BIG: SMOOTH AND DREAMY. SMALL: GRAINY, AND QUICKER TO CHANGE.",
@@ -25,7 +25,7 @@ static const char *ROW_HELP[R_COUNT] = {
     "UP OR DOWN IN SEMITONES. 12 IS AN OCTAVE.",
     "LEFT: DARKER AND SOFTER. RIGHT: BRIGHTER AND AIRIER.",
     "LETS THE STRETCH AND THE PLACE WANDER BY THEMSELVES.",
-    "HOW LOUD IT IS.",
+    "HOW LOUD IT IS. WITH THE ADAPTER, THE VOLUME BUTTONS TURN THIS.",
 };
 static const char *HELP_DRY = "HOW MUCH OF YOUR PLAYING YOU HEAR AS IT IS, UNDER THE CLOUD.";
 static const char *HELP_LIVE_WINDOW = "BIG: SMOOTH, FOLLOWS YOU SLOWLY. SMALL: GRAINY, FOLLOWS QUICKLY.";
@@ -80,7 +80,7 @@ static void load_state(void)
         else if (!strcmp(k, "spread")) P.spread = clampi(atoi(v), 0, 100);
         else if (!strcmp(k, "pitch")) P.pitch = clampi(atoi(v), -24, 24);
         else if (!strcmp(k, "drift")) P.drift = clampi(atoi(v), 0, 100);
-        else if (!strcmp(k, "level")) P.level_db = clampi(atoi(v), -40, 0);
+        else if (!strcmp(k, "level")) P.level_db = clampi(atoi(v), -40, 6);
         else if (!strcmp(k, "loop")) P.loop = atoi(v) != 0;
         else if (!strcmp(k, "tone")) P.tone = clampi(atoi(v), -100, 100);
         else if (!strcmp(k, "dry")) P.dry = clampi(atoi(v), 0, 100);
@@ -124,6 +124,16 @@ void ui_init(unsigned seed)
 
 int ui_screen(void) { return screen; }
 int ui_file_count(void) { return nfiles; }
+
+static double vol_shown;   /* when the volume buttons were last used */
+void ui_volume(int dir, int adapter, double now)
+{
+    if (!adapter) return;            /* the Brick's speaker: the firmware's own volume does it */
+    P.level_db = clampi(P.level_db + dir * 2, -40, 6);
+    dw_set(&P);
+    vol_shown = now;
+    ui_save();
+}
 void ui_input(int ok) { in_ok = ok; }
 
 static int is_live(void) { DwView v; dw_view(&v); return v.live; }
@@ -173,7 +183,7 @@ static void change(int dir, int big)
     case R_PITCH: P.pitch = clampi(P.pitch + dir * (big ? 12 : 1), -24, 24); break;
     case R_DRIFT: P.drift = clampi(P.drift + dir * 5 * (big ? 2 : 1), 0, 100); break;
     case R_TONE: P.tone = clampi(P.tone + dir * 10 * (big ? 2 : 1), -100, 100); break;
-    case R_LEVEL: P.level_db = clampi(P.level_db + dir * s, -40, 0); break;
+    case R_LEVEL: P.level_db = clampi(P.level_db + dir * s, -40, 6); break;
     }
     push();
 }
@@ -434,7 +444,7 @@ static void param_value(int r, int live, char *o, int n)
     case R_PITCH: snprintf(o, (size_t)n, "%+d ST", P.pitch); break;
     case R_TONE: if (P.tone == 0) snprintf(o, (size_t)n, "EVEN"); else snprintf(o, (size_t)n, "%s %d", P.tone < 0 ? "DARK" : "BRIGHT", abs(P.tone)); break;
     case R_DRIFT: snprintf(o, (size_t)n, "%d%%", P.drift); break;
-    case R_LEVEL: snprintf(o, (size_t)n, "%d DB", P.level_db); break;
+    case R_LEVEL: snprintf(o, (size_t)n, "%+d DB", P.level_db); break;
     }
 }
 
@@ -447,7 +457,7 @@ static float param_frac(int r, int live)
     case R_PITCH: return (P.pitch + 24) / 48.f;
     case R_TONE: return (P.tone + 100) / 200.f;
     case R_DRIFT: return P.drift / 100.f;
-    case R_LEVEL: return (P.level_db + 40) / 40.f;
+    case R_LEVEL: return (P.level_db + 40) / 46.f;
     }
     return 0.f;
 }
@@ -602,4 +612,19 @@ void ui_draw(uint32_t *fb, double now, const UiEnv *env)
         else hints("B PLAY  A HOLD  X LOOP  START REC  L1/R1 SCRUB  R2 DICE  SELECT LIST");
     }
     toast_draw(now);
+    /* the volume, while the buttons are used: a slip at the top with a pencil line */
+    float va = clampf((float)(1.8 - (now - vol_shown)), 0.f, 1.f);
+    if (vol_shown > 0 && va > 0.f) {
+        int w = 220, x = SCR_W / 2 - w / 2, y = 34;
+        dr_blend(x + 2, y + 2, w, 30, INK, .12f * va);
+        dr_blend(x, y, w, 30, SLIP, va);
+        dr_round_line(x, y, w, 30, 1, INK, .8f * va);
+        char t[32]; snprintf(t, sizeof(t), "VOLUME %+d DB", P.level_db);
+        dr_text(x + 10, y + 6, t, 1, INK, va);
+        int lx = x + 10, lw = w - 20, ly = y + 21;
+        dr_hline(lx, lx + lw, ly, PENCIL, va);
+        int tx = lx + (int)((P.level_db + 40) / 46.f * lw);
+        dr_line(tx, ly - 3, tx, ly + 3, P.level_db > 0 ? RED : INK, va, 1.8f);
+        if (P.level_db > 0) dr_text_r(x + w - 10, y + 6, "LOUD", 1, RED, va);
+    }
 }
