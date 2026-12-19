@@ -41,6 +41,10 @@ static volatile int want_play;
 static volatile double seek_to = -1.0;
 static volatile int duck;
 static volatile int gain_reset;          /* a new sound: start from silence */
+static volatile int fast_out;            /* switching sounds: fade out quickly */
+static volatile float gain_now;          /* how far faded in, for the worker */
+#define FADE_S 1.2f                      /* play and stop fade in and out this slowly */
+static float dry_in[4096];               /* live: the input, kept to mix under the cloud */
 
 /* the output ring */
 static float ring_l[RING], ring_r[RING];
@@ -71,6 +75,8 @@ static unsigned *bitrev;
 static float *tail[2];                   /* the second half of the last frame */
 static int tail_ok;
 static float *hop_out[2];                /* H finished frames per channel */
+static float *tilt;                      /* TONE: a gain per bin */
+static int tilt_for = 9999;              /* the tone the table was made for */
 
 /* ---------- FFT (radix 2, in place) ---------- */
 static void fft(float *re, float *im, int inverse)
@@ -97,7 +103,8 @@ static void fft(float *re, float *im, int inverse)
 static void free_window(void)
 {
     free(fre); free(fim); free(mag); free(mag2); free(wa); free(ws); free(tw_c); free(tw_s); free(bitrev);
-    free(tail[0]); free(tail[1]); free(hop_out[0]); free(hop_out[1]);
+    free(tail[0]); free(tail[1]); free(hop_out[0]); free(hop_out[1]); free(tilt);
+    tilt = NULL; tilt_for = 9999;
     fre = fim = mag = mag2 = wa = ws = tw_c = tw_s = NULL; bitrev = NULL;
     tail[0] = tail[1] = hop_out[0] = hop_out[1] = NULL;
     cur_win = -1;
@@ -112,8 +119,9 @@ static int make_window(int lg)
     wa = malloc(sizeof(float) * N); ws = malloc(sizeof(float) * N);
     tw_c = malloc(sizeof(float) * H); tw_s = malloc(sizeof(float) * H);
     bitrev = malloc(sizeof(unsigned) * N);
+    tilt = malloc(sizeof(float) * (H + 1));
     for (int c = 0; c < 2; c++) { tail[c] = calloc(H, sizeof(float)); hop_out[c] = malloc(sizeof(float) * H); }
-    if (!fre || !fim || !mag || !mag2 || !wa || !ws || !tw_c || !tw_s || !bitrev || !tail[0] || !tail[1] || !hop_out[0] || !hop_out[1]) {
+    if (!fre || !fim || !mag || !mag2 || !wa || !ws || !tw_c || !tw_s || !bitrev || !tilt || !tail[0] || !tail[1] || !hop_out[0] || !hop_out[1]) {
         free_window();
         return 0;
     }
@@ -153,7 +161,7 @@ float dw_stretch_value(int i)
 
 /* One channel of one frame: read, window, keep the magnitudes, deal new phases,
  * and fold the result onto the tail. Writes H finished frames to hop_out[c]. */
-static void do_frame(int c, double at, int loop, int pitch_st, int spread, int shown)
+static void do_frame(int c, double at, int loop, int pitch_st, int spread, int tone, int shown)
 {
     const int16_t *s = src[c] ? src[c] : src[0];
     long start = (long)floor(at) - H;
@@ -199,7 +207,21 @@ static void do_frame(int c, double at, int loop, int pitch_st, int spread, int s
             m = dst;
         }
     }
-    if (pitch_st != 0 || spread > 0) {
+    if (tone != 0) {   /* tilt the spectrum about 800 Hz: darker or brighter, same loudness */
+        if (tilt_for != tone) {
+            float ex = (float)tone / 100.f * 0.75f;
+            for (int k = 0; k <= H; k++) {
+                float f = ((float)k + 0.5f) * (float)out_rate / (float)N;
+                float g = powf(f / 800.f, ex);
+                tilt[k] = g < 0.06f ? 0.06f : g > 16.f ? 16.f : g;
+            }
+            tilt_for = tone;
+        }
+        float *dst = (m == mag) ? mag2 : mag;
+        if (m != dst) for (int k = 0; k <= H; k++) dst[k] = m[k] * tilt[k];
+        m = dst;
+    }
+    if (pitch_st != 0 || spread > 0 || tone != 0) {
         double e1 = 0;
         for (int k = 0; k <= H; k++) e1 += (double)m[k] * m[k];
         if (e1 > 1e-20) { float g = (float)sqrt(e0 / e1); for (int k = 0; k <= H; k++) m[k] *= g; }
@@ -242,6 +264,7 @@ static FILE *recf;
 static long rec_frames;
 static char rec_path[256];
 static char rec_label[96];
+#define REC_FADE (out_rate / 2)        /* recordings fade in and out over half a second */
 static pthread_mutex_t rec_mx = PTHREAD_MUTEX_INITIALIZER;
 
 static void put32(FILE *f, uint32_t v) { fputc(v & 255, f); fputc((v >> 8) & 255, f); fputc((v >> 16) & 255, f); fputc((v >> 24) & 255, f); }
@@ -270,7 +293,7 @@ int dw_rec_start(const char *dir, const char *name)
         if (!t) break;
         fclose(t);
     }
-    recf = fopen(rec_path, "wb");
+    recf = fopen(rec_path, "w+b");
     if (recf) { rec_frames = 0; wav_header(recf, 0); snprintf(rec_label, sizeof(rec_label), "%.90s", strrchr(rec_path, '/') ? strrchr(rec_path, '/') + 1 : rec_path); }
     int ok = recf != NULL;
     pthread_mutex_unlock(&rec_mx);
@@ -280,7 +303,17 @@ int dw_rec_start(const char *dir, const char *name)
 void dw_rec_stop(void)
 {
     pthread_mutex_lock(&rec_mx);
-    if (recf) { fseek(recf, 0, SEEK_SET); wav_header(recf, rec_frames); fclose(recf); recf = NULL; nlog("recorded %s: %.1f s", rec_path, (double)rec_frames / out_rate); }
+    if (recf) {
+        /* fade out the last half second, in the file itself */
+        long n = rec_frames < REC_FADE ? rec_frames : REC_FADE;
+        static int16_t fb[2 * 48000];
+        if (n > 24000 * 2) n = 24000 * 2;
+        if (n > 0 && fseek(recf, 44 + (rec_frames - n) * 4, SEEK_SET) == 0 && fread(fb, 4, (size_t)n, recf) == (size_t)n) {
+            for (long i = 0; i < n; i++) { float g = (float)(n - i) / (float)n; fb[2 * i] = (int16_t)(fb[2 * i] * g); fb[2 * i + 1] = (int16_t)(fb[2 * i + 1] * g); }
+            fseek(recf, 44 + (rec_frames - n) * 4, SEEK_SET);
+            fwrite(fb, 4, (size_t)n, recf);
+        }
+        fseek(recf, 0, SEEK_SET); wav_header(recf, rec_frames); fclose(recf); recf = NULL; nlog("recorded %s: %.1f s", rec_path, (double)rec_frames / out_rate); }
     pthread_mutex_unlock(&rec_mx);
 }
 
@@ -330,7 +363,7 @@ static void produce(void)
     }
 
     int shown = 1;
-    for (int c = 0; c < 2; c++) do_frame(c, pos, p.loop, p.pitch, p.spread, shown);
+    for (int c = 0; c < 2; c++) do_frame(c, pos, p.loop, p.pitch, p.spread, p.tone, shown);
     tail_ok = 1;
 
     /* tame the peaks, then the level, then out */
@@ -347,6 +380,7 @@ static void produce(void)
         static int16_t buf[2 * 65536];
         for (int i = 0; i < H; i++) {
             float a = ring_l[(rw + i) & MASK], b = ring_r[(rw + i) & MASK];
+            if (rec_frames + i < REC_FADE) { float g = (float)(rec_frames + i) / (float)REC_FADE; a *= g; b *= g; }
             buf[2 * i] = (int16_t)(fmaxf(-1.f, fminf(1.f, a)) * 32767.f);
             buf[2 * i + 1] = (int16_t)(fmaxf(-1.f, fminf(1.f, b)) * 32767.f);
         }
@@ -383,7 +417,7 @@ static void *worker_main(void *arg)
 {
     (void)arg;
     while (!quit) {
-        if (!loaded || !want_play) { usleep(8000); continue; }
+        if (!loaded || (!want_play && gain_now <= 0.f)) { usleep(8000); continue; }
         unsigned fill = rw - rr;
         int hop = cur_win > 0 ? H : (1 << (P.win - 1));
         if (fill <= (unsigned)hop && RING - fill > (unsigned)(1 << (DW_WIN_MAX - 1)) * 2) {
@@ -405,8 +439,8 @@ void engine_process(float *l, float *r, int frames)
          * that has sound (or both, mixed); while frozen, nothing new is kept */
         float pl = 0.f, pr = 0.f;
         for (int i = 0; i < frames; i++) { float a = fabsf(l[i]), b = fabsf(r[i]); if (a > pl) pl = a; if (b > pr) pr = b; }
-        in_avg[0] = pl > in_avg[0] ? pl : in_avg[0] * 0.995f;
-        in_avg[1] = pr > in_avg[1] ? pr : in_avg[1] * 0.995f;
+        in_avg[0] = pl > in_avg[0] ? pl : in_avg[0] * 0.97f;
+        in_avg[1] = pr > in_avg[1] ? pr : in_avg[1] * 0.97f;
         float wl = 0.5f, wr = 0.5f;
         if (in_avg[1] < in_avg[0] * 0.05f) { wl = 1.f; wr = 0.f; }
         else if (in_avg[0] < in_avg[1] * 0.05f) { wl = 0.f; wr = 1.f; }
@@ -421,21 +455,33 @@ void engine_process(float *l, float *r, int frames)
             }
             __atomic_store_n(&lw, w + (unsigned)frames, __ATOMIC_RELEASE);
         }
+        for (int i = 0; i < frames && i < 4096; i++) dry_in[i] = l[i] * wl + r[i] * wr;
     }
     int target = want_play && !duck && loaded;
+    int quick = duck || fast_out || !loaded;
+    const float step = 1.f / (FADE_S * (float)out_rate);
+    DwParams pp = P;
+    float dry = live ? (float)pp.dry / 100.f * powf(10.f, (float)pp.level_db / 20.f) : 0.f;
+    if (duck || fast_out) dry = 0.f;
     unsigned avail = __atomic_load_n(&rw, __ATOMIC_ACQUIRE) - rr;
     float pk = 0.f;
     for (int i = 0; i < frames; i++) {
-        float tg = (target && avail) ? 1.f : 0.f;
-        gain += (tg - gain) * 0.0015f;
+        /* play fades in slowly; stop fades out slowly; switching sounds is quick */
+        if (target) { gain += step; if (gain > 1.f) gain = 1.f; }
+        else if (quick) gain *= 0.996f;
+        else gain -= step;
+        if (!target && gain < 1e-4f) gain = 0.f;
+        float g = gain * gain * (3.f - 2.f * gain);   /* an S curve: no corner at either end */
         float a = 0.f, b = 0.f;
         if (avail) { a = ring_l[rr & MASK]; b = ring_r[rr & MASK]; rr++; avail--; }
         else if (target) { if (gain > 0.5f) gaps++; }
-        l[i] = a * gain; r[i] = b * gain;
+        l[i] = a * g; r[i] = b * g;
+        if (dry > 0.f && i < 4096) { l[i] = softclip(l[i] + dry_in[i] * dry); r[i] = softclip(r[i] + dry_in[i] * dry); }
         float m = fabsf(l[i]) > fabsf(r[i]) ? fabsf(l[i]) : fabsf(r[i]);
         if (m > pk) pk = m;
     }
     peak_out = peak_out * 0.85f > pk ? peak_out * 0.85f : pk;
+    gain_now = gain;
 }
 
 /* ---------- control ---------- */
@@ -467,10 +513,13 @@ void dw_unload(void)
 {
     dw_rec_stop();
     want_play = 0;
+    fast_out = 1;
+    usleep(60000);                      /* a quick fade, while the worker still feeds it */
     loaded = 0;
     live = 0;
-    usleep(80000);                      /* let the old sound fade out, and the worker finish its frame */
+    usleep(40000);                      /* let the worker finish its frame */
     gain_reset = 1;
+    fast_out = 0;
     free(src[0]); if (src[1] != src[0]) free(src[1]);
     src[0] = src[1] = NULL; nsrc = 0;
     rr = rw = 0;

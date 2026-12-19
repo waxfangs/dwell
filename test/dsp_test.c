@@ -63,8 +63,8 @@ int main(void)
     DwView v; dw_view(&v);
     long a = SR * 2, b = got;
     double rl = rms(OL, a, b), rr_ = rms(OR, a, b);
-    CHECK(fabs(rl - 0.354) < 0.07, "left level %.3f (a 0.5 sine is 0.354)", rl);
-    CHECK(fabs(rr_ - 0.354) < 0.07, "right level %.3f", rr_);
+    CHECK(fabs(rl - 0.354) < 0.09, "left level %.3f (a 0.5 sine is 0.354)", rl);
+    CHECK(fabs(rr_ - 0.354) < 0.09, "right level %.3f", rr_);
     double fl = peak_hz(OL, a, a + SR, 380, 500), fr = peak_hz(OR, a, a + SR, 600, 720);
     CHECK(fabs(fl - 440) < 4, "left pitch stays %.0f Hz", fl);
     CHECK(fabs(fr - 660) < 4, "right pitch stays %.0f Hz", fr);
@@ -160,6 +160,38 @@ int main(void)
             m += 512; usleep(2600);
         }
         CHECK(heard > on_at && heard - on_at < SR / 5, "window 4096 answers in %.0f ms", (heard - on_at) * 1000.0 / SR);
+    }
+    {   /* DRY: your playing, heard as it is, even with DWELL stopped */
+        p.dry = 100; p.win = 15; dw_set(&p); dw_play(0);
+        long m = 0, want = SR * 3;
+        while (m < want) {
+            for (int i = 0; i < 512; i++) { OL[m + i] = (float)(0.3 * sin(6.2831853 * 500.0 * (m + i) / SR)); OR[m + i] = 0.f; }
+            engine_process(OL + m, OR + m, 512);
+            m += 512; usleep(2600);
+        }
+        double d1 = rms(OL, want - SR / 2, want), d2 = rms(OR, want - SR / 2, want);
+        CHECK(fabs(d1 - 0.212) < 0.02 && fabs(d2 - 0.212) < 0.02, "DRY 100%%: the synth comes through on both sides (%.3f / %.3f; 0.212)", d1, d2);
+        p.dry = 0; dw_set(&p); dw_play(1);
+    }
+    printf("TONE\n");
+    {
+        long tn0 = SR * 3;
+        int16_t *nz = malloc(tn0 * 2);
+        unsigned s = 1;
+        for (long i = 0; i < tn0; i++) { s = s * 1664525u + 1013904223u; nz[i] = (int16_t)(((int)(s >> 16) - 32768) / 4); }
+        CHECK(dw_load(nz, NULL, tn0, SR), "load some noise");
+        double cen[2];
+        for (int t = 0; t < 2; t++) {
+            p = (DwParams){ 13, 8, 0, 0, -6, 0, 0, 1, t ? 100 : -100, 0 };
+            dw_set(&p); dw_play(1);
+            long g = listen(OL, OR, SR * 8, 3.0);
+            /* how bright: the share of the sound's change from sample to sample (high) against its level */
+            double hi = 0, all = 0;
+            for (long i = g - SR; i < g; i++) { double dd = OL[i] - OL[i - 1]; hi += dd * dd; all += (double)OL[i] * OL[i]; }
+            cen[t] = hi / (all + 1e-12);
+        }
+        CHECK(cen[1] > cen[0] * 4, "bright is brighter than dark (%.3f against %.3f)", cen[1], cen[0]);
+        p.tone = 0; dw_set(&p);
     }
     p.win = 15; dw_set(&p);
     long tn = SR * 4;

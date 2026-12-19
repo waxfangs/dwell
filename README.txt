@@ -22,12 +22,15 @@ LIVE INPUT
 The top of the list. Plug your synth into the USB adapter, open LIVE INPUT
 and play: DWELL always dwells on the newest moment, so what you play melts
 into a cloud as you play it.
-A             FREEZE: hold this moment and stop taking in new sound. Play
+A             HOLD: keep this moment and stop taking in new sound. Play
               over it freely; press A again to listen again.
+DRY           (in place of STRETCH) how much of your playing you hear as it
+              is, under the cloud. Even with DWELL stopped you still hear it.
 WINDOW        big: smooth, follows you slowly. Small: grainy, follows quickly.
 DRIFT         lets it reach back into the last few seconds by itself.
-START         records what you hear to STRETCHED (as live-001.wav, ...).
-STRETCH, LOOP and scrubbing do nothing live: it is always now.
+START         records the cloud (not the DRY part) to STRETCHED, as
+              live-001.wav, ...
+LOOP and scrubbing do nothing live: it is always now.
 If it says NO ADAPTER, plug the adapter in; it is picked up within seconds.
 
 THE LIST
@@ -38,7 +41,7 @@ Right         back to the sound you had open
 PLAYING
 B             play / stop
 Up / Down     choose a setting  Left / Right  change it (hold Y: bigger steps)
-A             FREEZE: stop moving through the sound and just hold this moment
+A             HOLD: stop moving through the sound and just stay in this moment
 X             LOOP: at the end, go round again (off: plays once and stops)
 L1 / R1       scrub back / forward (hold Y: bigger jumps)
 R2            DICE: roll new settings and a new spot. L2 puts the old ones back
@@ -53,10 +56,14 @@ WINDOW    the size of each slice. Big (65536, 131072) is smooth and dreamy.
           Changes take a moment to be heard: about half a window.
 SPREAD    smears nearby pitches together: shimmer, then wind and air.
 PITCH     up or down in semitones (12 = an octave), without changing the length.
+TONE      left: darker and softer. Right: brighter and airier. Same loudness.
 DRIFT     lets the stretch and the place in the sound wander by themselves.
 LEVEL     the volume.
 
 NOTES
+- DWELL opens where you left it: the last sound, or LIVE INPUT.
+- Play and stop fade in and out slowly. Recordings fade in and out too, so
+  they drop into FERRIC or a looper cleanly.
 - Stereo sounds keep their width: each side is stretched on its own.
 - It is made to run for hours. It holds the processor at full speed (see
   full_speed in controls.cfg), so the battery goes down faster than usual.

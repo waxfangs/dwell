@@ -24,6 +24,8 @@ typedef struct {
     int level_db;                /* -40..0 */
     int drift;                   /* 0..100 % */
     int freeze, loop;
+    int tone;                    /* -100 dark .. +100 bright */
+    int dry;                     /* live: how much of the input is heard as it is, 0..100 % */
 } DwParams;
 
 typedef struct {

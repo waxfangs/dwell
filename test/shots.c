@@ -147,6 +147,11 @@ int main(int argc, char **argv)
     CHECK(q, "held MENU quits");
     ui_save();
     CHECK(access("state.txt", R_OK) == 0, "settings were kept");
+    printf("starting again: back where it was left\n");
+    dw_play(0); run(0.2);
+    ui_init(9); run(0.5); dw_view(&v);
+    CHECK(ui_screen() == 1 && v.live && v.playing, "opens LIVE straight away, as it was left");
+    shot("13-resumed");
     dw_quit();
     printf("%s\n", fails ? "SOME FAILED" : "ALL OK");
     return fails != 0;
